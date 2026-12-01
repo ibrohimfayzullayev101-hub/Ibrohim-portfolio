@@ -120,6 +120,8 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .form-heading h2 { margin:9px 0 0; font-size:27px; letter-spacing:-1px; }
 .secure-mark { color:var(--muted); font:9px "DM Mono",monospace; letter-spacing:1px; white-space:nowrap; }
 .order-form .form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:22px 18px; }
+.order-form .form-grid,
+.order-form .form-grid * { font-family:"Roboto",sans-serif; }
 .order-form label { display:flex; flex-direction:column; gap:9px; min-width:0; color:var(--text); font-size:12px; font-weight:700; }
 .order-form input,.order-form select,.order-form textarea { width:100%; min-width:0; border:1px solid var(--line); border-radius:8px; padding:14px 15px; background:var(--bg); color:var(--text); font:500 13px Manrope,sans-serif; outline:none; transition:border-color .2s,box-shadow .2s; }
 .order-form input,.order-form select { min-height:48px; }
