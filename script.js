@@ -57,19 +57,40 @@ document.addEventListener('click', (event) => {
   }
 });
 
-if ('IntersectionObserver' in window) {
+// Reveal on scroll. Built so cards can never get "stuck" invisible during a fast scroll:
+//  - reveals a bit BEFORE the card enters the screen (rootMargin),
+//  - anything already scrolled past is shown immediately,
+//  - a throttled scroll sweep catches cards that IntersectionObserver skipped when scrolling very fast.
+(() => {
+  const items = Array.from(document.querySelectorAll('.reveal'));
+  if (!items.length) return;
+  const show = (el) => el.classList.add('visible');
+  if (!('IntersectionObserver' in window)) { items.forEach(show); return; }
+
+  const AHEAD = 320; // px: start revealing this far below the viewport
+  const pending = new Set(items);
+  const done = (el) => { show(el); pending.delete(el); observer.unobserve(el); };
+
   const observer = new IntersectionObserver((entries) => {
     entries.forEach((entry) => {
-      if (entry.isIntersecting) {
-        entry.target.classList.add('visible');
-        observer.unobserve(entry.target);
-      }
+      if (entry.isIntersecting || entry.boundingClientRect.top < 0) done(entry.target);
     });
-  }, { threshold: 0.08 });
-  document.querySelectorAll('.reveal').forEach((element) => observer.observe(element));
-} else {
-  document.querySelectorAll('.reveal').forEach((element) => element.classList.add('visible'));
-}
+  }, { rootMargin: `0px 0px ${AHEAD}px 0px`, threshold: 0 });
+  items.forEach((el) => observer.observe(el));
+
+  let queued = false;
+  const sweep = () => {
+    queued = false;
+    const limit = window.innerHeight + AHEAD;
+    pending.forEach((el) => { if (el.getBoundingClientRect().top < limit) done(el); });
+  };
+  window.addEventListener('scroll', () => {
+    if (queued || !pending.size) return;
+    queued = true;
+    requestAnimationFrame(sweep);
+  }, { passive: true });
+  window.addEventListener('load', sweep, { once: true });
+})();
 
 const filterButtons = document.querySelectorAll('.filters [data-filter]');
 const projectCards = document.querySelectorAll('.project[data-cat]');
@@ -123,6 +144,7 @@ if (preloader) {
       dismissed = true;
       window.clearInterval(progressTimer);
       preloader.classList.add('is-hidden');
+      window.setTimeout(() => preloader.remove(), 900);
     }
   }, 35);
   const finishLoading = () => { pageLoaded = true; renderProgress(100); };
@@ -147,20 +169,91 @@ if (preloader) {
 })();
 
 
-// Lightweight cyber particle network background and staggered project reveals.
+// Lightweight cyber particle network background.
+// Optimised: no Math.hypot, ~3 draw calls per frame, paused while the page is scrolling,
+// and ignores the mobile address-bar "resize" jitter that used to rebuild the canvas mid-scroll.
 (() => {
   const canvas = document.getElementById('cyber-network');
   if (!canvas || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const ctx = canvas.getContext('2d'); if (!ctx) return;
-  let w=0,h=0,dpr=1,particles=[],raf=0;
-  const resize=()=>{dpr=Math.min(window.devicePixelRatio||1,1.5);w=innerWidth;h=innerHeight;canvas.width=w*dpr;canvas.height=h*dpr;canvas.style.width=w+'px';canvas.style.height=h+'px';ctx.setTransform(dpr,0,0,dpr,0,0);
-    const count=Math.min(85,Math.max(28,Math.round(w*h/18000)));particles=Array.from({length:count},()=>({x:Math.random()*w,y:Math.random()*h,vx:(Math.random()-.5)*.28,vy:(Math.random()-.5)*.28,r:Math.random()*1.4+.5}));};
-  const draw=()=>{ctx.clearRect(0,0,w,h);for(let i=0;i<particles.length;i++){const a=particles[i];a.x+=a.vx;a.y+=a.vy;if(a.x<0||a.x>w)a.vx*=-1;if(a.y<0||a.y>h)a.vy*=-1;ctx.fillStyle='rgba(0,229,255,.55)';ctx.beginPath();ctx.arc(a.x,a.y,a.r,0,Math.PI*2);ctx.fill();for(let j=i+1;j<particles.length;j++){const b=particles[j],dx=a.x-b.x,dy=a.y-b.y,dist=Math.hypot(dx,dy);if(dist<115){ctx.strokeStyle=`rgba(0,229,255,${.12*(1-dist/115)})`;ctx.lineWidth=.6;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();}}}raf=requestAnimationFrame(draw);};
-  resize();draw();window.addEventListener('resize',resize,{passive:true});
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelAnimationFrame(raf);else draw();});
-})();
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
 
-(() => {
-  const cards=document.querySelectorAll('#projects .project');
-  cards.forEach((card,i)=>card.style.setProperty('--reveal-delay',`${(i%3)*90}ms`));
+  const LINK = 110, LINK2 = LINK * LINK;
+  const ALPHAS = [0.11, 0.07, 0.03];
+  const lines = [[], [], []];
+  let w = 0, h = 0, particles = [], raf = 0, scrolling = false, scrollTimer = 0, resizeTimer = 0;
+  let lastW = window.innerWidth, lastH = window.innerHeight;
+
+  const resize = () => {
+    w = window.innerWidth; h = window.innerHeight;
+    canvas.width = w; canvas.height = h;
+    canvas.style.width = `${w}px`; canvas.style.height = `${h}px`;
+    const count = Math.min(55, Math.max(22, Math.round((w * h) / 26000)));
+    particles = Array.from({ length: count }, () => ({
+      x: Math.random() * w, y: Math.random() * h,
+      vx: (Math.random() - 0.5) * 0.28, vy: (Math.random() - 0.5) * 0.28,
+      r: Math.random() * 1.4 + 0.5
+    }));
+  };
+
+  const draw = () => {
+    raf = requestAnimationFrame(draw);
+    if (scrolling) return; // keep the main thread free while the user scrolls
+    ctx.clearRect(0, 0, w, h);
+    const n = particles.length;
+
+    ctx.fillStyle = 'rgba(0,229,255,.55)';
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const p = particles[i];
+      p.x += p.vx; p.y += p.vy;
+      if (p.x < 0 || p.x > w) p.vx *= -1;
+      if (p.y < 0 || p.y > h) p.vy *= -1;
+      ctx.moveTo(p.x + p.r, p.y);
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    }
+    ctx.fill();
+
+    lines[0].length = lines[1].length = lines[2].length = 0;
+    for (let i = 0; i < n; i++) {
+      const a = particles[i];
+      for (let j = i + 1; j < n; j++) {
+        const b = particles[j];
+        const dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy;
+        if (d2 < LINK2) lines[d2 < LINK2 * 0.25 ? 0 : d2 < LINK2 * 0.55 ? 1 : 2].push(a.x, a.y, b.x, b.y);
+      }
+    }
+    ctx.lineWidth = 0.6;
+    for (let k = 0; k < 3; k++) {
+      const L = lines[k];
+      if (!L.length) continue;
+      ctx.strokeStyle = `rgba(0,229,255,${ALPHAS[k]})`;
+      ctx.beginPath();
+      for (let m = 0; m < L.length; m += 4) { ctx.moveTo(L[m], L[m + 1]); ctx.lineTo(L[m + 2], L[m + 3]); }
+      ctx.stroke();
+    }
+  };
+
+  window.addEventListener('scroll', () => {
+    scrolling = true;
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(() => { scrolling = false; }, 140);
+  }, { passive: true });
+
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (window.innerWidth === lastW && Math.abs(window.innerHeight - lastH) < 150) return;
+      lastW = window.innerWidth; lastH = window.innerHeight;
+      resize();
+    }, 200);
+  }, { passive: true });
+
+  document.addEventListener('visibilitychange', () => {
+    cancelAnimationFrame(raf);
+    if (!document.hidden) draw();
+  });
+
+  resize();
+  draw();
 })();
